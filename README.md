@@ -66,6 +66,27 @@ Copy `.env.example` to `.env` and fill in your own values. Never commit `.env`.
 | `YIELD_TRAINING_CSV` | No | Harvest data for the yield model; empty uses synthetic data |
 | `RESEND_API_KEY` | For email | Sends sign-up, password and account emails from noreply@riceflow.me; empty with `DEBUG=True` prints emails to the console |
 
+## Team
+
+RiceFlow is the capstone project of the Institute of Computing, Davao del Norte State College (DNSC), Panabo City, Davao del Norte, for the degree Bachelor of Science in Information Technology.
+
+| Name | Role |
+|---|---|
+| Chenybabes Dalogdug | Systems Analyst |
+| Kurt Lumpayao | System Developer |
+| Laiza Pueblo | Documentarian |
+| Jonilyn Dabalos | Project Adviser |
+
+## Test accounts
+
+The live system has one designated test account for each role. Their emails and passwords are given in the LMS submission, not in this repository.
+
+| Role | Signs in to | Can do |
+|---|---|---|
+| Admin | Admin website | Everything: dashboard, farm map, farms, users, varieties, suitability rules, data import, activity log |
+| Validator (agriculturist) | Admin website | Dashboard, farm map, farms, corrects varieties, views the suitability rules; no user management, data import or activity log |
+| Farmer | Mobile app | Sample farm with a crop in progress: recommendations, guides, progress, yield prediction, AI chat |
+
 ## Local setup
 
 ```bash
