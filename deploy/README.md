@@ -32,6 +32,13 @@ to report the new commit. It needs these GitHub settings:
 
 Without `AZURE_VM_HOST` the image is still built and pushed, and the deploy is skipped.
 
+## Daily notifications (cron)
+
+Every morning at 7 AM Philippine time (23:00 UTC) `send_due_notices` puts the time-based reminders
+(late guide steps, harvest soon or overdue) in the farmers' bells. Add this to the `riceflow` user's crontab:
+`0 23 * * * cd /opt/riceflow && docker compose -f docker-compose.prod.yml exec -T backend python manage.py send_due_notices >> /opt/riceflow/due-notices.log 2>&1`.
+Each run writes how many of each it sent to `/opt/riceflow/due-notices.log`.
+
 ## Backups
 
 Every night at 2 AM the database is saved to `/opt/riceflow/backups/` (7 days kept).

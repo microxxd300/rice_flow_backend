@@ -5,15 +5,18 @@ from .models import ChangeLog, FarmerNotice
 
 @admin.register(ChangeLog)
 class ChangeLogAdmin(admin.ModelAdmin):
-    list_display  = ['created_at', 'actor_name', 'actor_role', 'summary']
-    list_filter   = ['actor_role', 'action']
+    list_display  = ['created_at', 'actor_name', 'actor_role', 'module', 'summary', 'status']
+    list_filter   = ['actor_role', 'module', 'status', 'action']
     search_fields = ['actor_name', 'summary', 'target']
 
-    # A record of what happened: read only
+    # The audit trail: nobody adds, edits or deletes entries, admins included
     def has_add_permission(self, request):
         return False
 
     def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
         return False
 
 
