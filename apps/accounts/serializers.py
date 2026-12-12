@@ -4,6 +4,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.models import update_last_login
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from . import temp_password
 from .models import User
 
 GMAIL_DOMAINS = {'gmail.com', 'googlemail.com'}
@@ -54,6 +55,7 @@ class RegisterSerializer(serializers.ModelSerializer):
         validated_data['username'] = username
         user = User(**validated_data)
         user.set_password(password)
+        user.email_verified = False   # until the emailed code comes back (email_verification.py)
         user.save()
         return user
 
@@ -78,6 +80,8 @@ class LoginSerializer(serializers.Serializer):
         user = authenticate(username=user_obj.username, password=data['password'])
         if not user:
             raise serializers.ValidationError('Invalid credentials.')
+        if temp_password.is_expired(user):
+            raise serializers.ValidationError(temp_password.EXPIRED)
         update_last_login(None, user)      # for the admin's Users page
         refresh = RefreshToken.for_user(user)
         return {
@@ -103,6 +107,30 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
         return data
 
 
+class VerifyEmailSerializer(serializers.Serializer):
+    code = serializers.RegexField(r'^\d{6}$', error_messages={'invalid': 'Enter the 6-digit code.'})
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True)
+    new_password     = serializers.CharField(write_only=True)
+    new_password2    = serializers.CharField(write_only=True)
+
+    def validate(self, data):
+        user = self.context['user']
+        if not user.check_password(data['current_password']):
+            raise serializers.ValidationError({'current_password': 'Your current password is wrong.'})
+        if data['new_password'] != data['new_password2']:
+            raise serializers.ValidationError({'new_password': 'Passwords do not match.'})
+        if data['new_password'] == data['current_password']:
+            raise serializers.ValidationError({'new_password': 'Choose a password different from the current one.'})
+        try:
+            validate_password(data['new_password'], user=user)
+        except DjangoValidationError as e:
+            raise serializers.ValidationError({'new_password': list(e.messages)})
+        return data
+
+
 class UserSerializer(serializers.ModelSerializer):
     has_farm = serializers.SerializerMethodField()
 
@@ -112,9 +140,10 @@ class UserSerializer(serializers.ModelSerializer):
         # both are staff, only the admin is a superuser.
         fields = ['id', 'username', 'email', 'first_name', 'last_name',
                   'phone', 'barangay', 'municipality', 'province', 'is_staff',
-                  'is_superuser', 'has_farm']
-        # Roles are only changed through the admin user endpoints, never by a user on themselves
-        read_only_fields = ['id', 'is_staff', 'is_superuser']
+                  'is_superuser', 'has_farm', 'email_verified', 'must_change_password']
+        # Roles are only changed through the admin user endpoints, never by a user on themselves;
+        # the two account-gate flags only by their own flows (authentication.py)
+        read_only_fields = ['id', 'is_staff', 'is_superuser', 'email_verified', 'must_change_password']
 
     def get_has_farm(self, obj):
         return obj.farms.filter(is_active=True).exists()

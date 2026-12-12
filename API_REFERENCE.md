@@ -275,7 +275,9 @@ https://doing-haven-requisite.ngrok-free.dev/api/auth/register/
 }
 ```
 
-Click **Send** → if successful, go back to Section 1 and **log in**.
+Click **Send** → if successful, a 6-digit code goes to that Gmail inbox. Log in (Section 1), then
+confirm the email with the code (`POST /api/auth/verify-email/confirm/`, see the Auth section).
+Until then every endpoint except the profile answers `403` with `"code": "email_not_verified"`.
 
 ---
 
@@ -529,6 +531,46 @@ POST /api/auth/password-reset/confirm/
 400 { "code": ["That code is wrong or has expired. Please request a new one."] }
 400 { "new_password": ["This password is too common."] }
 ```
+
+### Confirm a new account's email
+A self sign-up (`POST /api/auth/register/`) starts with `email_verified: false`, and a 6-digit
+code is emailed right away. The account can log in, but until the code is entered every endpoint
+except these answers `403 { "detail": "...", "code": "email_not_verified" }`: profile, logout,
+token refresh, change-password and the two below. A code lasts 30 minutes and 5 wrong tries,
+works once, and only the newest works; at most one a minute and 8 a day.
+```
+POST /api/auth/verify-email/request/          (token needed; sends a new code)
+200 { "detail": "We sent a new code to juan@gmail.com.", "email_verified": false }
+400 { "detail": "A code was just sent. Please wait a minute before asking for another one." }
+
+POST /api/auth/verify-email/confirm/          (token needed)
+{ "code": "123456" }
+200 <the user, as in /profile/, with "email_verified": true>
+400 { "code": ["That code is wrong or has expired. Tap \"Send a new code\" to get another one."] }
+```
+On success the farmer gets a `welcome` notice and every staff account a `new_farmer` notice.
+Accounts made before this, and accounts the admin makes, are already verified.
+
+### Change password (and replace a temporary password)
+```
+POST /api/auth/change-password/               (token needed)
+{ "current_password": "...", "new_password": "...", "new_password2": "..." }
+200 { "detail": "Your password has been changed.", "user": {...},
+      "access_token": "...", "refresh_token": "..." }
+400 { "current_password": ["Your current password is wrong."] }
+```
+Every other session is logged out, so the app must store the new tokens from the reply.
+
+### Accounts the admin makes: temporary password
+`POST /api/auth/users/` no longer takes a `password`: RiceFlow makes a temporary one (like
+`Kp7m-Qx3r-Tz9w`) and emails it with the sign-in steps. The reply adds
+`"temp_password_sent_to": "<email>"` and `"must_change_password": true`. The account can log in,
+but every endpoint except the ones listed above answers
+`403 { "detail": "...", "code": "password_change_required" }` until it calls change-password.
+The temporary password expires after 3 days (login then says so; Forgot password still works) and
+stops working once replaced. A password the admin sets on someone else's account with
+`PATCH /api/auth/users/<id>/` is temporary in the same way. `/profile/`, login's `user` and the
+admin's user list all carry `email_verified` and `must_change_password`.
 
 ### Get current user profile
 ```
@@ -948,37 +990,68 @@ The same first question within 6 hours returns the saved answer and does not cou
 
 ---
 
-## 🗒️ Change log and farmer notices — `apps/activity/`
+## 🗒️ Activity log and notifications — `apps/activity/`
 
-### Change log (admin only)
+### Activity log / audit trail (admin only)
 ```
-GET /api/activity/changes/?role=validator&limit=50
+GET /api/activity/changes/?q=juan&role=farmer&module=Farms&status=failed&action=auth.&date_from=2026-12-01&date_to=2026-12-31&limit=50
+GET /api/activity/modules/        the module names, for the filter menu
 ```
-Every change made from the admin website, newest first: who (`actor_name`, `actor_role` =
-`admin`/`validator`), what (`action`, `summary`, `target`), when (`created_at`), and the old and
-new values (`changes`: `{"avg_yield_t_ha": [5.2, 5.4]}`). Passwords are never recorded, only
-`"password": ["", "changed"]`. `role` and `limit` (default 100, max 500) are optional. Validators
-and farmers get `403`.
+Everything that happens, newest first, each entry with: who (`actor_id`, `actor_name`,
+`actor_role` = `admin`/`validator`/`farmer`, or `""` for an unknown email), what (`action`,
+`summary`, `target`), the `module` (Accounts, Farms, Environmental scan, Recommendations,
+Planting guide, Farm cycles, Crop progress, Harvest, Yield prediction, Rice varieties, AI chat,
+Problem advice), `status` (`success`/`failed`), `created_at`, and for admin edits the old and new
+values (`changes`). Passwords are never recorded. All filters are optional: `q` searches the name,
+summary, record and action; `action` matches the start (`auth.` = all sign-in events); dates are
+inclusive; `limit` defaults to 100, max 500. Validators and farmers get `403`.
 
-Logged actions: accounts created, edited or deactivated; farms and cycles deleted; farm cleanup;
-varieties added, edited, deactivated or imported; suitability rules saved; models retrained or
-activated. An edit that changes nothing is not logged.
+What is logged, automatically:
+- **Accounts:** sign-up, email confirmed or wrong code, sign-in and failed sign-in (by email),
+  sign-out, forgot-password request, reset and failed reset, password change, profile edits.
+- **Admin website:** accounts created, edited or deactivated; farms and cycles deleted; farm
+  cleanup; varieties added, edited, deactivated or imported; rules saved; models retrained or
+  activated. An edit that changes nothing is not logged.
+- **Farmers in the app** (`ActivityLogMiddleware`): farms added, edited or removed; scans;
+  recommendations; planting guides, sowing dates and steps; crop cycles; progress logs; harvests;
+  yield predictions; AI chat questions; problem advice. Failed attempts are logged as `failed`.
 
-### Farmer notices (signed-in farmer)
-```
-GET /api/activity/notices/?after=<id>
-```
-The farmer's own notices from the last 30 days, newest first (at most 20); `after` returns only
-newer ones. The app checks this when it opens and puts them in the bell.
+Entries can't be edited or deleted: there is no endpoint for it, the model refuses both, and the
+Django admin shows them read-only.
 
-| `kind` | When | `params` |
-|---|---|---|
-| `farm_removed` | the admin deleted their farm | `farm` |
-| `cycle_removed` | the admin deleted their crop cycle | `farm`, `season`, `year` |
-| `variety_updated` | a variety they are growing (active cycle) was edited | `variety` |
-| `variety_retired` | a variety they are growing was deactivated | `variety` |
+### Notifications (any signed-in user)
+```
+GET  /api/activity/notices/?after=<id>&unread=1     newest first, last 30 days, at most 20
+GET  /api/activity/notices/unread-count/            { "unread": 3, "latest_id": 120 }
+POST /api/activity/notices/<id>/read/  { "read": true | false }   → { "id": 120, "read": true }
+POST /api/activity/notices/read-all/                { "updated": 3 }
+```
+Each notice: `id`, `kind`, `params`, `title`, `body`, `created_at`, `read`. Farmers see theirs in
+the app's bell, staff in the admin website's bell. Both apps ask for `unread-count` every 15
+seconds while open and fetch new notices (`after`) when `latest_id` changes, so a notice shows up
+without reloading. Another user's notice answers `404`.
+
+| `kind` | Who gets it | When | `params` |
+|---|---|---|---|
+| `welcome` | farmer | confirmed their email | |
+| `password_changed` | the account | password changed | |
+| `farm_removed` | farmer | the admin deleted their farm | `farm` |
+| `cycle_removed` | farmer | the admin deleted their crop cycle | `farm`, `season`, `year` |
+| `variety_updated` | farmer | a variety they are growing was edited | `variety` |
+| `variety_retired` | farmer | a variety they are growing was deactivated | `variety` |
+| `step_late` | farmer | daily job: current guide step 3+ days late | `step_id`, `farm`, `step` |
+| `harvest_soon` | farmer | daily job: harvest due within 7 days | `cycle_id`, `farm`, `date` |
+| `harvest_overdue` | farmer | daily job: 7+ days past harvest, none recorded | `cycle_id`, `farm` |
+| `new_farmer` | admins, validators | a farmer confirmed their email | `user_id` |
+| `problem_reported` | admins, validators | a farmer logged a crop problem | `log_id`, `problem` |
+| `staff_change` | admins | a validator changed something | `action` |
+| `daily_attention` | admins, validators | daily job sent late or overdue reminders | `date` |
 
 `title` and `body` are the English text; the app words the known kinds in the farmer's language.
+
+### Daily notification job (cron)
+`python manage.py send_due_notices` sends the time-based notices above, each once. On the server it
+runs every morning from cron (see `deploy/README.md`).
 
 ---
 

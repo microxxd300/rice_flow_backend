@@ -1,0 +1,11 @@
+{% extends 'accounts/email_base.html' %}
+{% block title %}Confirm your RiceFlow email{% endblock %}
+{% block preheader %}Your code to finish creating your RiceFlow account. It works for {{ minutes }} minutes.{% endblock %}
+{% block content %}
+<h1 style="margin:0 0 12px 0;font-size:22px;line-height:28px;color:#1A1A2E;">Confirm your email</h1>
+<p style="margin:0 0 8px 0;font-size:16px;line-height:24px;color:#4B5563;">Hi {{ name }}, welcome to RiceFlow!</p>
+<p style="margin:0 0 24px 0;font-size:16px;line-height:24px;color:#4B5563;">To finish creating your account, open the RiceFlow app and type this code on the <strong>Confirm your email</strong> screen.</p>
+{% include 'accounts/_code_box.html' with value=code %}
+<p style="margin:20px 0 0 0;font-size:14px;line-height:20px;color:#4B5563;text-align:center;">This code works for <strong>{{ minutes }} minutes</strong> and only once. No code? Tap <strong>Send a new code</strong> in the app.</p>
+<p style="margin:24px 0 0 0;padding-top:20px;border-top:1px solid #E5E7EB;font-size:14px;line-height:20px;color:#6B7280;">Never share this code with anyone. If you did not sign up for RiceFlow, you can ignore this email.</p>
+{% endblock %}

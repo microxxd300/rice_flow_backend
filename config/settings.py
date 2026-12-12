@@ -68,6 +68,8 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Logs farmers' actions (farms, scans, harvests, ...) to the activity log
+    'apps.activity.middleware.ActivityLogMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -158,8 +160,10 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Django REST Framework
 REST_FRAMEWORK = {
+    # JWT, plus the gate that keeps an unverified email or a temporary password out of
+    # everything but the profile and the screens that fix it (apps/accounts/authentication.py)
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'apps.accounts.authentication.GatedJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -179,6 +183,8 @@ REST_FRAMEWORK = {
         'register': '10/hour',  # per IP: stops mass sign-ups
         'password_reset': '10/hour',          # per IP: forgot-password emails
         'password_reset_confirm': '20/hour',  # per IP: code guesses
+        'verify_email': '30/hour',            # per user: sign-up code requests and guesses
+        'change_password': '20/hour',         # per user: current-password guesses
         'ai_chat': '60/hour',   # per user: burst cap; AI_CHAT_DAILY_LIMIT caps answers a day
     },
     # Proxies in front of Django (nginx, Render, ngrok) so throttles use the real client IP

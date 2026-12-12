@@ -1,8 +1,23 @@
 """
-Helpers the admin views call after a change succeeds: log_change() writes the
-change log, notify_*() leave a notice for the farmers it affects.
+The activity log and notifications.
+
+log_activity() writes one entry of the activity log (audit trail); log_change() is the
+same for changes made on the admin website. notify_*() put a notice in someone's bell:
+the farmers a change affects, or the staff who should know about an activity.
+Farmers' own actions are logged by middleware.ActivityLogMiddleware.
 """
+from django.contrib.auth import get_user_model
+
 from .models import ChangeLog, FarmerNotice
+
+# The module each kind of action belongs to, by the part of the action before the dot
+MODULES = {
+    'auth': 'Accounts', 'user': 'Accounts', 'profile': 'Accounts',
+    'farm': 'Farms', 'scan': 'Environmental scan', 'recommendation': 'Recommendations',
+    'rules': 'Recommendations', 'model': 'Yield prediction', 'prediction': 'Yield prediction',
+    'variety': 'Rice varieties', 'guide': 'Planting guide', 'cycle': 'Farm cycles',
+    'log': 'Crop progress', 'harvest': 'Harvest', 'ai': 'AI chat', 'advice': 'Problem advice',
+}
 
 
 def role_of(user):
@@ -29,15 +44,47 @@ def field_list(changes):
     return ', '.join(k.replace('_', ' ') for k in changes)
 
 
-def log_change(user, action, summary, target='', changes=None):
+def module_of(action):
+    return MODULES.get(action.split('.', 1)[0], 'Other')
+
+
+def log_activity(user, action, summary, *, status=ChangeLog.SUCCESS, target='', changes=None,
+                 actor_name=None):
+    """One activity log entry. `user` may be None (a failed sign-in for an unknown email);
+    then `actor_name` says who was named."""
     return ChangeLog.objects.create(
-        actor=user, actor_name=display_name(user), actor_role=role_of(user),
-        action=action, target=target[:200], summary=summary[:300], changes=changes or {},
+        actor=user,
+        actor_name=(display_name(user) if user else (actor_name or 'Unknown'))[:150],
+        actor_role=role_of(user) if user else '',
+        action=action, module=module_of(action), status=status,
+        target=target[:200], summary=summary[:300], changes=changes or {},
     )
 
 
+def log_change(user, action, summary, target='', changes=None):
+    """A change made on the admin website. A validator's change also tells the admins."""
+    entry = log_activity(user, action, summary, target=target, changes=changes)
+    if entry.actor_role == 'validator':
+        notify_staff('staff_change', {'action': action},
+                     'Validator made a change', f'{entry.actor_name} {summary}'[:300],
+                     admins_only=True, skip=user)
+    return entry
+
+
 def _notify(user, kind, params, title, body):
-    FarmerNotice.objects.create(user=user, kind=kind, params=params, title=title, body=body)
+    FarmerNotice.objects.create(user=user, kind=kind, params=params, title=title[:120], body=body[:300])
+
+
+def notify_staff(kind, params, title, body, *, admins_only=False, skip=None):
+    """A notice in the admin website's bell for every active admin (and validator)."""
+    staff = get_user_model().objects.filter(is_active=True, is_staff=True)
+    if admins_only:
+        staff = staff.filter(is_superuser=True)
+    if skip is not None:
+        staff = staff.exclude(pk=skip.pk)
+    FarmerNotice.objects.bulk_create([
+        FarmerNotice(user=u, kind=kind, params=params, title=title[:120], body=body[:300]) for u in staff
+    ])
 
 
 def notify_farm_removed(farm):

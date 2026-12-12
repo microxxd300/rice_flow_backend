@@ -66,7 +66,8 @@ def send_code(email):
     now = timezone.now()
     with transaction.atomic():
         User.objects.select_for_update().get(pk=user.pk)  # one request at a time per account
-        today = user.password_reset_codes.filter(created_at__gte=now - timedelta(days=1))
+        today = user.password_reset_codes.filter(purpose=PasswordResetCode.RESET,
+                                                 created_at__gte=now - timedelta(days=1))
         if today.filter(created_at__gte=now - RESEND_WAIT).exists() or today.count() >= MAX_CODES_PER_DAY:
             return
         today.filter(used_at__isnull=True).update(used_at=now)  # only the newest code works
@@ -81,7 +82,8 @@ def reset_password(email, code, new_password):
         now = timezone.now()
         user = _find_user(email)
         entry = user and PasswordResetCode.objects.select_for_update().filter(
-            user=user, used_at__isnull=True, expires_at__gt=now, attempts__lt=MAX_WRONG_TRIES,
+            user=user, purpose=PasswordResetCode.RESET, used_at__isnull=True, expires_at__gt=now,
+            attempts__lt=MAX_WRONG_TRIES,
         ).order_by('-created_at').first()
         if not entry:
             return {'code': [BAD_CODE]}
@@ -95,7 +97,12 @@ def reset_password(email, code, new_password):
         except ValidationError as e:
             return {'new_password': list(e.messages)}
         user.set_password(new_password)
-        user.save(update_fields=['password'])
+        # The code reached the inbox, so the email is real; a temporary password is replaced
+        user.email_verified = True
+        user.must_change_password = False
+        user.temp_password_expires_at = None
+        user.save(update_fields=['password', 'email_verified', 'must_change_password',
+                                 'temp_password_expires_at'])
         entry.used_at = now
         entry.save(update_fields=['used_at'])
         # Log out every phone: whoever had the old password shouldn't stay signed in
