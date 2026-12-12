@@ -7,6 +7,86 @@ Django REST Framework API for RiceFlow, a rice farming assistant for Panabo City
 
 Endpoint details: [API_REFERENCE.md](API_REFERENCE.md). Demo steps: [API_DEMO_GUIDE.md](API_DEMO_GUIDE.md). Capstone checklist (what was done and how to demo it): [docs/CAPSTONE.md](docs/CAPSTONE.md).
 
+## Live system
+
+| Part | URL |
+|---|---|
+| Landing page and APK download | https://riceflow.me |
+| Admin website | https://admin.riceflow.me |
+| Backend API | https://api.riceflow.me/api/ (health check: `/api/health/`) |
+| Android app (APK, latest release) | https://github.com/microxxd300/rice_flow_frontend_app/releases/latest |
+
+Related repositories: [mobile app](https://github.com/microxxd300/rice_flow_frontend_app), [admin website](https://github.com/microxxd300/rice_flow_admin), [landing page](https://github.com/microxxd300/riceflow-landing).
+
+## Features
+
+| Module | App | What it does |
+|---|---|---|
+| Accounts | `apps/accounts` | Farmer sign-up with a 6-digit email code, login with JWT (rotation and blacklist), forgot password by email code, change password, admin and validator accounts created by an admin with an emailed temporary password that must be changed on first login |
+| Farms | `apps/farms` | Farm registration with a map pin, check that the pin is inside Panabo City, land data (soil, elevation, flooding) for the pin |
+| Environmental scans | `apps/environmental` | Weather and land readings saved per farm |
+| Rice varieties | `apps/varieties` | Catalog of rice varieties with traits and seed data |
+| Recommendations | `apps/recommendations` | Rice Suitability Index (RSI) scoring, K-Means cluster labels, and a plain-language reason for each variety's fit |
+| Planting guides | `apps/guides` | PalayCheck-based step-by-step guides per growth stage |
+| Crop progress | `apps/progress` | Farm cycles, growth stages, harvest and yield records |
+| Yield prediction | `apps/predictions` | Linear Regression yield estimate per farm |
+| Problem advice | `apps/advice` | Booklet-based cards for pests, diseases and other field problems |
+| AI chat | `apps/ai` | GeoRice AI chat (Gemini) grounded on the farmer's farm and the PhilRice booklets, with a daily limit per farmer |
+| Activity log and notices | `apps/activity` | Log of staff and farmer actions with filters, staff and farmer notifications with read/unread state, daily due-date notices (`send_due_notices`) |
+
+## System requirements
+
+| To run | Needs |
+|---|---|
+| Backend locally | Python 3.13, PostgreSQL 16 (or the Supabase database), Git. Redis 7 is optional. |
+| Full stack with Docker | Docker Desktop (or Docker Engine) with Compose v2, 4 GB RAM free |
+| Mobile app | Android 7.0 or newer, internet connection, location permission for the farm pin |
+| Admin website | A current Chrome, Edge or Firefox |
+
+## Environment variables
+
+Copy `.env.example` to `.env` and fill in your own values. Never commit `.env`.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `SECRET_KEY` | Yes | Django secret key |
+| `DEBUG` | Yes | `True` for local development only; `False` in production |
+| `ALLOWED_HOSTS` | Yes | Host names the API answers to |
+| `CSRF_TRUSTED_ORIGINS` | Production | `https://` origins for forms and the Django admin |
+| `DJANGO_ADMIN_URL` | No | Path of the Django admin (default `admin/`) |
+| `CORS_ALLOWED_ORIGINS` | Production | Browser origins allowed to call the API, such as the admin website |
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `REDIS_URL` | No | Redis cache; empty uses the in-memory cache |
+| `NUM_PROXIES` | No | Proxies in front of Django, used to find the client IP for rate limits |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | No | Supabase project, if the database is hosted there |
+| `PANABO_LAT`, `PANABO_LON` | Yes | Center of Panabo City |
+| `GEMINI_API_KEY` | For AI chat | Gemini key from https://aistudio.google.com |
+| `GEMINI_FILE_SEARCH_STORE`, `BOOKLETS_DIR` | No | Booklet search for the AI chat (`python manage.py load_booklets`) |
+| `AI_CHAT_DAILY_LIMIT` | No | AI answers per farmer per day (default 15) |
+| `YIELD_TRAINING_CSV` | No | Harvest data for the yield model; empty uses synthetic data |
+| `RESEND_API_KEY` | For email | Sends sign-up, password and account emails from noreply@riceflow.me; empty with `DEBUG=True` prints emails to the console |
+
+## Team
+
+RiceFlow is the capstone project of the Institute of Computing, Davao del Norte State College (DNSC), Panabo City, Davao del Norte, for the degree Bachelor of Science in Information Technology.
+
+| Name | Role |
+|---|---|
+| Chenybabes Dalogdug | Systems Analyst |
+| Kurt Lumpayao | System Developer |
+| Laiza Pueblo | Documentarian |
+| Jonilyn Dabalos | Project Adviser |
+
+## Test accounts
+
+The live system has one designated test account for each role. Their emails and passwords are given in the LMS submission, not in this repository.
+
+| Role | Signs in to | Can do |
+|---|---|---|
+| Admin | Admin website | Everything: dashboard, farm map, farms, users, varieties, suitability rules, data import, activity log |
+| Validator (agriculturist) | Admin website | Dashboard, farm map, farms, corrects varieties, views the suitability rules; no user management, data import or activity log |
+| Farmer | Mobile app | Sample farm with a crop in progress: recommendations, guides, progress, yield prediction, AI chat |
+
 ## Local setup
 
 ```bash
@@ -15,8 +95,14 @@ venv\Scripts\activate            # Windows (macOS/Linux: source venv/bin/activat
 pip install -r requirements-dev.txt
 copy .env.example .env           # then fill in your own values
 python manage.py migrate
+python manage.py load_seed_data      # rice varieties, growth stages, fertilizer schedule, pests and diseases
+python manage.py load_land_data      # land cover and buildings for farm pins (git-ignored .npz files)
+python manage.py load_openlandmap    # soil data for farm pins (git-ignored .npz file)
+python manage.py createsuperuser     # first admin account
 python manage.py runserver
 ```
+
+The API is then at http://127.0.0.1:8000/api/.
 
 Run the same checks as CI before opening a pull request:
 
