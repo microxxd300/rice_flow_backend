@@ -15,12 +15,21 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
 from .permissions import IsSuperUser
-from apps.activity.record import diff, display_name, field_list, log_change, role_of
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenBlacklistView
+from django.utils import timezone
+from apps.activity.models import ChangeLog
+from apps.activity.record import (
+    _notify, diff, display_name, field_list, log_activity, log_change, notify_staff, role_of,
+)
 from config.exceptions import client_ip, security_log
-from . import password_reset
+from . import email_verification, password_reset, temp_password
 from .serializers import (
     RegisterSerializer, LoginSerializer, UserSerializer,
     PasswordResetRequestSerializer, PasswordResetConfirmSerializer,
+    VerifyEmailSerializer, ChangePasswordSerializer,
 )
 from apps.progress.stages import growth_stages, stage_today
 
@@ -35,6 +44,9 @@ class RegisterView(APIView):
         serializer = RegisterSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.save()
+            email_verification.send_code(user)
+            log_activity(user, 'auth.registered', 'created a farmer account (email not confirmed yet)',
+                         target=user.email)
             return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -45,10 +57,112 @@ class LoginView(APIView):
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
+        email = str(request.data.get('email') or '')[:150]
         if serializer.is_valid():
+            user = User.objects.get(pk=serializer.validated_data['user']['id'])
+            log_activity(user, 'auth.login', 'signed in', target=_client(request))
             return Response(serializer.validated_data, status=status.HTTP_200_OK)
-        security_log.warning('login failed email=%s ip=%s', request.data.get('email'), client_ip(request))
+        security_log.warning('login failed email=%s ip=%s', email, client_ip(request))
+        known = User.objects.filter(email=email).first() if email else None
+        log_activity(known, 'auth.login_failed', 'could not sign in', status=ChangeLog.FAILED,
+                     target=_client(request), actor_name=email or 'Unknown')
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+def _client(request):
+    """'mobile app' or 'admin website' (from the browser's Origin), for the activity log."""
+    return 'admin website' if request.headers.get('Origin') else 'mobile app'
+
+
+class LogoutView(TokenBlacklistView):
+    """POST /api/auth/logout/ {refresh}: ends the session (blacklists the refresh token)."""
+
+    def post(self, request, *args, **kwargs):
+        user = None
+        try:
+            user = User.objects.filter(pk=RefreshToken(request.data.get('refresh', ''))['user_id']).first()
+        except (TokenError, KeyError):
+            pass
+        response = super().post(request, *args, **kwargs)
+        if user is not None and response.status_code == status.HTTP_200_OK:
+            log_activity(user, 'auth.logout', 'signed out', target=_client(request))
+        return response
+
+
+class VerifyEmailRequestView(APIView):
+    """POST /api/auth/verify-email/request/: email the signed-in user a new 6-digit code."""
+    permission_classes = [IsAuthenticated]
+    throttle_scope = 'verify_email'
+
+    def post(self, request):
+        if request.user.email_verified:
+            return Response({'detail': 'Your email is already confirmed.', 'email_verified': True})
+        problem = email_verification.send_code(request.user)
+        if problem:
+            return Response({'detail': problem}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'detail': f'We sent a new code to {request.user.email}.', 'email_verified': False})
+
+
+class VerifyEmailConfirmView(APIView):
+    """POST /api/auth/verify-email/confirm/ {code}: the emailed code confirms the email."""
+    permission_classes = [IsAuthenticated]
+    throttle_scope = 'verify_email'
+
+    def post(self, request):
+        serializer = VerifyEmailSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        user = request.user
+        was_verified = user.email_verified
+        problem = email_verification.confirm(user, serializer.validated_data['code'])
+        if problem:
+            log_activity(user, 'auth.email_verify_failed', 'entered a wrong email code',
+                         status=ChangeLog.FAILED, target=user.email)
+            return Response({'code': [problem]}, status=status.HTTP_400_BAD_REQUEST)
+        if not was_verified:
+            log_activity(user, 'auth.email_verified', 'confirmed their email', target=user.email)
+            _notify(user, 'welcome', {}, 'Welcome to RiceFlow',
+                    'Your email is confirmed. Add your farm to get rice variety advice for it.')
+            notify_staff('new_farmer', {'user_id': user.pk}, 'New farmer joined',
+                         f'{display_name(user)} signed up and confirmed their email.')
+        return Response(UserSerializer(user).data)
+
+
+class ChangePasswordView(APIView):
+    """POST /api/auth/change-password/ {current_password, new_password, new_password2}.
+    Replaces a temporary password too. Signs out every other session and returns new tokens."""
+    permission_classes = [IsAuthenticated]
+    throttle_scope = 'change_password'
+
+    def post(self, request):
+        user = request.user
+        serializer = ChangePasswordSerializer(data=request.data, context={'user': user})
+        if not serializer.is_valid():
+            log_activity(user, 'auth.password_change_failed', 'could not change their password',
+                         status=ChangeLog.FAILED)
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        was_temporary = user.must_change_password
+        user.set_password(serializer.validated_data['new_password'])
+        user.must_change_password = False
+        user.temp_password_expires_at = None
+        user.save(update_fields=['password', 'must_change_password', 'temp_password_expires_at'])
+        # Whoever had the old password shouldn't stay signed in elsewhere
+        now = timezone.now()
+        BlacklistedToken.objects.bulk_create(
+            [BlacklistedToken(token=t) for t in OutstandingToken.objects.filter(user=user, expires_at__gt=now)],
+            ignore_conflicts=True,
+        )
+        log_activity(user, 'auth.password_changed',
+                     'replaced their temporary password' if was_temporary else 'changed their password')
+        _notify(user, 'password_changed', {}, 'Password changed',
+                'Your RiceFlow password was changed. If this was not you, use "Forgot password?" right away.')
+        refresh = RefreshToken.for_user(user)
+        return Response({
+            'detail': 'Your password has been changed.',
+            'user': UserSerializer(user).data,
+            'access_token': str(refresh.access_token),
+            'refresh_token': str(refresh),
+        })
 
 
 class PasswordResetRequestView(APIView):
@@ -61,7 +175,10 @@ class PasswordResetRequestView(APIView):
         serializer = PasswordResetRequestSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        password_reset.send_code(serializer.validated_data['email'])
+        email = serializer.validated_data['email']
+        password_reset.send_code(email)
+        log_activity(User.objects.filter(email=email).first(), 'auth.password_reset_requested',
+                     'asked for a password reset code', actor_name=email)
         return Response({'detail': 'If that email is registered, a code is on its way.'})
 
 
@@ -77,10 +194,15 @@ class PasswordResetConfirmView(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         data = serializer.validated_data
         errors = password_reset.reset_password(data['email'], data['code'], data['new_password'])
+        known = User.objects.filter(email=data['email']).first()
         if errors:
             security_log.warning('password reset failed email=%s ip=%s', data['email'], client_ip(request))
+            log_activity(known, 'auth.password_reset_failed', 'could not reset their password',
+                         status=ChangeLog.FAILED, actor_name=data['email'])
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
         security_log.info('password reset done email=%s ip=%s', data['email'], client_ip(request))
+        log_activity(known, 'auth.password_reset', 'reset their password with an emailed code',
+                     actor_name=data['email'])
         return Response({'detail': 'Your password has been changed. You can log in now.'})
 
 
@@ -97,6 +219,9 @@ class ProfileView(APIView):
         serializer = UserSerializer(request.user, data=data, partial=True)
         if serializer.is_valid():
             serializer.save()
+            if data:
+                log_activity(request.user, 'profile.updated',
+                             f'updated their profile ({field_list(data)})')
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -273,6 +398,8 @@ def _user_payload(u):
         'farm_count':   getattr(u, 'farm_count_anno', None) if getattr(u, 'farm_count_anno', None) is not None else u.farms.count(),
         'date_joined':  u.date_joined.isoformat(),
         'last_login':   u.last_login.isoformat() if u.last_login else None,
+        'email_verified':       u.email_verified,
+        'must_change_password': u.must_change_password,
         'barangay':     u.barangay or '',
         'municipality': u.municipality or '',
         'province':     u.province or '',
@@ -302,9 +429,10 @@ def _create_or_update_user(request, instance=None):
     creating = instance is None
     errors = {}
 
-    # Required fields on create; an edit can't empty the ones used to sign in.
+    # Required fields on create; an edit can't empty the ones used to sign in. A new account
+    # never gets a password typed by the admin: temp_password.issue() makes and emails one.
     if creating:
-        for f in ('username', 'email', 'password'):
+        for f in ('username', 'email'):
             if not (data.get(f) or '').strip():
                 errors[f] = f'{f} is required.'
     else:
@@ -370,16 +498,17 @@ def _create_or_update_user(request, instance=None):
     if 'is_active' in data:
         user.is_active = bool(data['is_active'])
 
-    # Password — required on create, optional on edit.
-    new_password = (data.get('password') or '').strip()
-    if creating and len(new_password) < 8:
-        return Response({'password': 'Password must be at least 8 characters.'},
-                        status=status.HTTP_400_BAD_REQUEST)
+    # Password: generated on create (below); optional on edit.
+    new_password = '' if creating else (data.get('password') or '').strip()
     if new_password:
         if len(new_password) < 8:
             return Response({'password': 'Password must be at least 8 characters.'},
                             status=status.HTTP_400_BAD_REQUEST)
         user.set_password(new_password)
+        # A password the admin set for someone else is temporary too: they choose their own
+        if user.pk != request.user.pk:
+            user.must_change_password = True
+            user.temp_password_expires_at = timezone.now() + temp_password.TEMP_LIFETIME
 
     if creating:
         # Required defaults for new user.
@@ -388,9 +517,15 @@ def _create_or_update_user(request, instance=None):
         if not user.province:
             user.province = 'Davao del Norte'
 
-    user.save()
+    if creating:
+        temp_password.issue(user)   # saves, and emails the sign-in details
+    else:
+        user.save()
+    payload = _user_payload(user)
+    if creating:
+        payload['temp_password_sent_to'] = user.email
     return Response(
-        _user_payload(user),
+        payload,
         status=status.HTTP_201_CREATED if creating else status.HTTP_200_OK,
     )
 
